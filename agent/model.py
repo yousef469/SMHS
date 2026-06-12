@@ -1,8 +1,10 @@
+import sys, os
+sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import math
-from config import OBS_DIM, ACTION_DIM, HIDDEN_DIM, TCN_BLOCKS, TCN_KERNEL_SIZE, DROPOUT
+from config import OBS_DIM_FULL as OBS_DIM, ACTION_DIM, HIDDEN_DIM, TCN_BLOCKS, TCN_KERNEL_SIZE, DROPOUT
 
 
 class DepthwiseTCN(nn.Module):
@@ -37,18 +39,19 @@ class DepthwiseTCN(nn.Module):
             x = residual + out
         x = x.transpose(1, 2)
         x = self.norm(x)
-        return x[:, -1, :]
+        return x  # (B, T, H)
 
 
 class PositionalEncoding(nn.Module):
     def __init__(self, d_model, max_len=1000):
         super().__init__()
-        pe = torch.zeros(max_len, d_model)
+        d_even = d_model if d_model % 2 == 0 else d_model + 1
+        pe = torch.zeros(max_len, d_even)
         position = torch.arange(0, max_len, dtype=torch.float).unsqueeze(1)
-        div_term = torch.exp(torch.arange(0, d_model, 2).float() * (-math.log(10000.0) / d_model))
+        div_term = torch.exp(torch.arange(0, d_even, 2).float() * (-math.log(10000.0) / d_even))
         pe[:, 0::2] = torch.sin(position * div_term)
         pe[:, 1::2] = torch.cos(position * div_term)
-        self.register_buffer('pe', pe.unsqueeze(0))
+        self.register_buffer('pe', pe.unsqueeze(0)[:, :, :d_model])
 
     def forward(self, x):
         return x + self.pe[:, :x.size(1), :]
@@ -81,6 +84,7 @@ class ActorCritic(nn.Module):
         super().__init__()
         self.pos_enc = PositionalEncoding(OBS_DIM)
         self.tcn = DepthwiseTCN(OBS_DIM, HIDDEN_DIM, TCN_BLOCKS, TCN_KERNEL_SIZE, DROPOUT)
+        self.lstm = nn.LSTM(HIDDEN_DIM, HIDDEN_DIM, batch_first=True, bidirectional=False)
         self.pdm = PrototypeDistributionModule(HIDDEN_DIM, num_prototypes=24, num_subspaces=3)
         pdm_out = 24 * 3
 
@@ -104,11 +108,12 @@ class ActorCritic(nn.Module):
         )
 
     def forward(self, obs_seq):
-        # obs_seq: (B, T, OBS_DIM)
         x = self.pos_enc(obs_seq)
-        tcn_out = self.tcn(x)
-        pdm_out = self.pdm(tcn_out)
-        combined = torch.cat([tcn_out, pdm_out], dim=-1)
+        x = self.tcn(x)
+        x, _ = self.lstm(x)
+        x = x[:, -1, :]
+        pdm_out = self.pdm(x)
+        combined = torch.cat([x, pdm_out], dim=-1)
         features = self.common(combined)
         mean = self.policy_mean(features)
         value = self.value(features)

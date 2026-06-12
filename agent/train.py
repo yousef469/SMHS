@@ -1,3 +1,5 @@
+import sys, os
+sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import torch
 import torch.nn as nn
 import numpy as np
@@ -7,7 +9,7 @@ from config import (
     LEARNING_RATE, BATCH_SIZE, EPOCHS, MAX_EPISODE_SOLS,
     RL_GAMMA, RL_GAE_LAMBDA, RL_CLIP_EPSILON,
     RL_ENTROPY_COEF, RL_VALUE_COEF, RL_MAX_GRAD_NORM,
-    CHECKPOINT_DIR,
+    CHECKPOINT_DIR, NUM_ENVS,
 )
 from sim.environment import HabitatEnv
 from agent.model import ActorCritic
@@ -46,16 +48,21 @@ def compute_gae(rewards, values, dones, gamma, lam):
     return advantages, returns
 
 
-def train():
+def train(resume_path=None, num_epochs=EPOCHS):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Training on {device}")
 
-    env = HabitatEnv(seed=42)
     agent = ActorCritic().to(device)
-    optimizer = torch.optim.Adam(agent.parameters(), lr=LEARNING_RATE)
+    if resume_path:
+        old_ckpt = torch.load(resume_path, map_location=device)
+        agent.load_state_dict(old_ckpt, strict=True)
+        print(f"Loaded checkpoint: {resume_path}")
+    optimizer = torch.optim.Adam(
+        [p for p in agent.parameters() if p.requires_grad], lr=LEARNING_RATE
+    )
 
-    num_envs = 4
-    envs = [HabitatEnv(seed=s) for s in range(42, 42 + num_envs)]
+    num_envs = NUM_ENVS
+    envs = [HabitatEnv(seed=s, mode='hybrid') for s in range(42, 42 + num_envs)]
     obs_histories = [deque(maxlen=SEQ_LEN) for _ in range(num_envs)]
     obss = [e.reset() for e in envs]
     for i in range(num_envs):
@@ -65,10 +72,12 @@ def train():
     rollout_steps = 256
     total_steps = 0
     episode_rewards = [0.0] * num_envs
-    best_mean_reward = -float("inf")
+    epoch_survival_sols = []
+    best_max_sol = 0
 
-    for epoch in range(EPOCHS):
+    for epoch in range(num_epochs):
         buffer = RolloutBuffer()
+        epoch_survival_sols = []
 
         for _ in range(rollout_steps):
             for i in range(num_envs):
@@ -98,6 +107,9 @@ def train():
                     for _ in range(SEQ_LEN):
                         obs_histories[i].append(obss[i])
                     episode_rewards[i] = 0.0
+                    current_sol = info.get("sol", 0)
+                    if current_sol > 0:
+                        epoch_survival_sols.append(current_sol)
 
         total_steps += rollout_steps * num_envs
 
@@ -146,21 +158,30 @@ def train():
                 optimizer.step()
 
         buffer.clear()
+        max_sol = max(epoch_survival_sols) if epoch_survival_sols else 0
         mean_reward = np.mean([r for r in episode_rewards if r != 0] or [0])
 
-        print(f"Epoch {epoch+1}/{EPOCHS} | Steps: {total_steps} | "
+        alive_sols = [envs[i].sol for i in range(num_envs)]
+        max_alive = max(alive_sols)
+
+        print(f"Epoch {epoch+1}/{num_epochs} | Steps: {total_steps} | "
               f"Mean reward: {mean_reward:.1f} | "
+              f"Death sol: {max_sol} | Alive: {max_alive} | "
               f"Policy loss: {policy_loss.item():.3f} | "
               f"Value loss: {value_loss.item():.3f}")
 
-        if (epoch + 1) % 10 == 0:
+        checkpoint_sol = max(max_sol, max_alive)
+        if (epoch + 1) % 5 == 0:
             path = f"{CHECKPOINT_DIR}/habitat_epoch_{epoch+1}.pt"
             torch.save(agent.state_dict(), path)
             print(f"Saved checkpoint: {path}")
-            best_mean_reward = mean_reward
+            if checkpoint_sol > best_max_sol:
+                best_max_sol = checkpoint_sol
+                torch.save(agent.state_dict(), f"{CHECKPOINT_DIR}/best.pt")
+                print(f"New best max sol: {best_max_sol}")
 
     torch.save(agent.state_dict(), f"{CHECKPOINT_DIR}/habitat_final.pt")
-    print("Training complete.")
+    print(f"Training complete. Best max sol: {best_max_sol}")
     return agent
 
 

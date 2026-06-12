@@ -14,6 +14,10 @@ def main():
                         help="Command to run")
     parser.add_argument("--checkpoint", type=str, default=None,
                         help="Path to model checkpoint")
+    parser.add_argument("--epochs", type=int, default=None,
+                        help="Number of training epochs")
+    parser.add_argument("--resume", type=str, default=None,
+                        help="Resume training from checkpoint")
 
     args = parser.parse_args()
 
@@ -40,7 +44,7 @@ def main():
             heater = min(1.0, max(0.0, (20.0 - temp) / 20.0))
             isru = 1.0 if batt > 50 and co2 < 10 else 0.0
 
-            action = np.array([oga, sabatier, scrubber, heater, isru], dtype=np.float32)
+            action = np.array([oga, sabatier, scrubber, heater, isru, 0.0], dtype=np.float32)
             obs, reward, done, info = env.step(action)
             total_reward += reward
 
@@ -56,7 +60,8 @@ def main():
 
     elif args.command == "train":
         from agent.train import train
-        agent = train()
+        epochs = args.epochs or 200
+        train(resume_path=args.resume, num_epochs=epochs)
 
     elif args.command == "demo":
         from agent.train import run_demo

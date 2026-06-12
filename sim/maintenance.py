@@ -1,54 +1,41 @@
-import random
 import numpy as np
-from config import (
-    WEAR_SIGMOID_MID, WEAR_SIGMOID_STEEPNESS, FAILURE_THRESHOLD,
-    DT_HOURS,
-)
-
-
-def sigmoid_wear(wear):
-    """Normalized failure probability as function of wear."""
-    x = (wear - WEAR_SIGMOID_MID) * WEAR_SIGMOID_STEEPNESS
-    return 1.0 / (1.0 + np.exp(-x))
+import random
+from config import DT_HOURS
 
 
 class Maintenance:
     def __init__(self):
         self.equipment = {
-            "oga": {"wear": 0.0, "failed": False},
-            "sabatier": {"wear": 0.0, "failed": False},
-            "scrubber": {"wear": 0.0, "failed": False},
-            "isru": {"wear": 0.0, "failed": False},
-            "filter": {"wear": 0.0, "failed": False},
+            name: {"wear": 0.0, "failed": False}
+            for name in ["oga", "sabatier", "scrubber", "isru", "filter", "greenhouse"]
         }
+        self.WEAR_RATE = 1e-5  # per hour at full usage (ISS-level: MTBF ~3-5 years)
 
     def step(self, usage_profile):
-        """usage_profile: dict of eq_name -> hours_used_this_step normalized."""
         failures = []
-
         for name, info in self.equipment.items():
             if info["failed"]:
                 continue
             usage = usage_profile.get(name, 0.0)
-            fail_prob = sigmoid_wear(info["wear"]) * DT_HOURS * 0.1
+            info["wear"] = min(1.0, info["wear"] + self.WEAR_RATE * usage * DT_HOURS)
+            risk = 1.0 / (1.0 + np.exp(-(info["wear"] - 0.7) * 10.0))
+            fail_prob = risk * 0.05 * DT_HOURS
             if random.random() < fail_prob:
                 info["failed"] = True
                 failures.append(name)
-
         return failures
 
     def repair(self, name):
-        if name in self.equipment:
-            self.equipment[name]["wear"] = 0.0
-            self.equipment[name]["failed"] = False
-            return True
-        return False
-
-    def get_obs(self):
-        return {
-            f"{name}_wear": info["wear"]
-            for name, info in self.equipment.items()
-        }
+        if name not in self.equipment:
+            return False
+        info = self.equipment[name]
+        info["wear"] = max(0.0, info["wear"] - 0.3)
+        if info["wear"] < 0.15:
+            info["failed"] = False
+        return True
 
     def get_failed(self):
-        return [name for name, info in self.equipment.items() if info["failed"]]
+        return [n for n, v in self.equipment.items() if v["failed"]]
+
+    def get_obs(self):
+        return {f"{n}_wear": v["wear"] for n, v in self.equipment.items()}
